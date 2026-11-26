@@ -1,0 +1,39 @@
+name: Update AdShield Lists
+
+on:
+  schedule:
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Fetch existing gh-pages manifest for Sanity Gate
+        run: |
+          git fetch origin gh-pages:gh-pages || true
+          mkdir -p prev
+          git show gh-pages:lists.json > prev/lists.json 2>/dev/null || rm -f prev/lists.json
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Build and verify lists
+        run: |
+          python3 build_lists.py --out dist --prev-manifest prev/lists.json
+
+      - name: Deploy to gh-pages (GitHub Pages & Cloudflare Pages)
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: ./dist
+          publish_branch: gh-pages
+          force_orphan: true
