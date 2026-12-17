@@ -9,14 +9,17 @@ AdShield Lists Factory (Phase 1)
 """
 
 import argparse
+import base64
 import datetime
 import gzip
 import hashlib
 import json
 import os
 import re
+import subprocess
 import struct
 import sys
+import tempfile
 import urllib.request
 from pathlib import Path
 from typing import Iterable, List, Optional, Set
@@ -33,6 +36,9 @@ ADULT_SOURCES = [
 
 ADS1_MAGIC = 0x41445331  # "ADS1"
 DEFAULT_SEED_LIMIT = 100_000
+EXPECTED_SIGNING_PUBLIC_KEY_DER_B64 = (
+    "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEVMDRKyUepSzE6fuA5eZjayCzJovpU+jwGQo9QICeOU3qS7WgmQQ2/Xqhr165iFcMOzN4P9AJzKBlOCawerOpEw=="
+)
 LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 IPV4_RE = re.compile(r"^\d{1,3}(?:\.\d{1,3}){3}$")
 
@@ -155,11 +161,15 @@ def filter_domains(domains: Set[str], forbidden: Set[str]) -> List[str]:
 
 
 def fetch_url(url: str, timeout: int = 30) -> List[str]:
+    import urllib.parse
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme.lower() != "https" or not parsed.netloc:
+        raise ValueError(f"Only HTTPS URLs are permitted: {url}")
     req = urllib.request.Request(
         url,
         headers={"User-Agent": "AdShield-ListsFactory/1.0"},
     )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with urllib.request.urlopen(req, timeout=timeout) as resp:  # nosec B310
         raw = resp.read()
     return raw.decode("utf-8", errors="replace").splitlines()
 
@@ -203,6 +213,42 @@ def sanity_check(name: str, count: int, min_count: int, prev_manifest: Optional[
             )
 
 
+def sign_manifest(manifest_path: Path, private_key_path: Path) -> None:
+    """Write a detached Base64 ECDSA/SHA-256 signature after verifying it with OpenSSL."""
+    if not private_key_path.is_file():
+        raise RuntimeError(f"Signing key not found: {private_key_path}")
+    signature_path = manifest_path.with_name(manifest_path.name + ".sig")
+    with tempfile.TemporaryDirectory(prefix="adshield-lists-sign-") as tmp:
+        tmp_dir = Path(tmp)
+        signature_der = tmp_dir / "lists.json.sig.der"
+        public_key = tmp_dir / "public.pem"
+        public_key_der = tmp_dir / "public.der"
+        subprocess.run(
+            ["openssl", "dgst", "-sha256", "-sign", str(private_key_path),
+             "-out", str(signature_der), str(manifest_path)],
+            check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        subprocess.run(
+            ["openssl", "pkey", "-in", str(private_key_path), "-pubout",
+             "-out", str(public_key)],
+            check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        subprocess.run(
+            ["openssl", "pkey", "-in", str(private_key_path), "-pubout", "-outform", "DER",
+             "-out", str(public_key_der)],
+            check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        if base64.b64encode(public_key_der.read_bytes()).decode("ascii") != EXPECTED_SIGNING_PUBLIC_KEY_DER_B64:
+            raise RuntimeError("Signing key does not match the public key pinned in the Android app.")
+        subprocess.run(
+            ["openssl", "dgst", "-sha256", "-verify", str(public_key),
+             "-signature", str(signature_der), str(manifest_path)],
+            check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        encoded = base64.b64encode(signature_der.read_bytes()).decode("ascii")
+    signature_path.write_text(encoded + "\n", encoding="ascii")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Build & verify AdShield blocklists")
     ap.add_argument("--out", default="dist", help="Output directory")
@@ -210,6 +256,8 @@ def main() -> int:
     ap.add_argument("--min-ads", type=int, default=50000)
     ap.add_argument("--min-adult", type=int, default=50000)
     ap.add_argument("--seed-limit", type=int, default=DEFAULT_SEED_LIMIT)
+    ap.add_argument("--signing-key", default=os.environ.get("ADSHIELD_LISTS_SIGNING_KEY", ""),
+                    help="PEM P-256 signing key; writes detached lists.json.sig")
     ap.add_argument("--local-ads", nargs="*", default=[], help="Local ads files instead of network")
     ap.add_argument("--local-adult", nargs="*", default=[], help="Local adult files instead of network")
     args = ap.parse_args()
@@ -298,15 +346,22 @@ def main() -> int:
             "sha256": seed_sha,
         },
     }
-    (out_dir / "lists.json").write_text(
+    manifest_path = out_dir / "lists.json"
+    signature_path = out_dir / "lists.json.sig"
+    if signature_path.exists():
+        signature_path.unlink()
+    manifest_path.write_text(
         json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
     )
+    if args.signing_key:
+        sign_manifest(manifest_path, Path(args.signing_key))
 
     root_version = here.parent / "version.json"
     if root_version.exists():
         (out_dir / "version.json").write_text(root_version.read_text(encoding="utf-8"), encoding="utf-8")
 
-    print(f"SUCCESS: ads={len(ads_list)} ({ads_size} B), adult={len(adult_list)} ({adult_size} B), seed={seed_count} ({seed_size} B)")
+    signature_state = "signed" if args.signing_key else "unsigned development build (not publishable)"
+    print(f"SUCCESS: {signature_state}; ads={len(ads_list)} ({ads_size} B), adult={len(adult_list)} ({adult_size} B), seed={seed_count} ({seed_size} B)")
     return 0
 
 
