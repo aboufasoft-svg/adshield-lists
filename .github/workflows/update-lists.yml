@@ -37,7 +37,11 @@ jobs:
           fi
           key_file="$RUNNER_TEMP/adshield-lists-signing.pem"
           trap 'rm -f "$key_file"' EXIT
-          printf '%s' "$LISTS_SIGNING_PRIVATE_KEY_B64" | base64 --decode > "$key_file"
+          if printf '%s' "$LISTS_SIGNING_PRIVATE_KEY_B64" | grep -q "BEGIN "; then
+            printf '%s\n' "$LISTS_SIGNING_PRIVATE_KEY_B64" > "$key_file"
+          else
+            printf '%s' "$LISTS_SIGNING_PRIVATE_KEY_B64" | tr -d '[:space:]' | base64 --decode > "$key_file"
+          fi
           chmod 600 "$key_file"
           python3 build_lists.py --out dist --prev-manifest prev/lists.json --signing-key "$key_file"
 
