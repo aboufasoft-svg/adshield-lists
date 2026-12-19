@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "updatedAt": "2026-12-19T03:38:20Z",
+  "ads": {
+    "file": "ads.txt.gz",
+    "count": 91995,
+    "size": 619707,
+    "sha256": "709797f50d3523114f00dbebf09866dcd7af0c2f4d4ff0822c13a449032cd9c9"
+  },
+  "adult": {
+    "file": "adult.txt.gz",
+    "count": 76838,
+    "size": 385046,
+    "sha256": "0323a32420b89a9f62eec7da602ad4352bebcf8eb97d0e6c80bbc109193d7545"
+  },
+  "adultSeed": {
+    "file": "adult_seed.bin",
+    "count": 76838,
+    "size": 614712,
+    "sha256": "c4a30319d572187477d0a0438eef64a84606906469f6b49abe504aa6c732ca04"
+  }
+}
